@@ -1,0 +1,51 @@
+{
+  "name": "college-attendance-backend",
+  "version": "1.0.0",
+  "description": "Node.js, Express, and MongoDB Atlas backend for College Attendance Management System",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "seed": "node scripts/seed.js",
+    "migrate:attendance-indexes": "node scripts/prepare-attendance-indexes.js",
+    "test": "node scripts/test-api.js && node scripts/test-workflow-api.js && node scripts/test-period-attendance.js && node scripts/test-staff-management.js"
+  },
+  "keywords": [
+    "attendance",
+    "express",
+    "mongodb",
+    "college",
+    "jwt",
+    "mongoose"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "exceljs": "^3.4.0",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "multer": "^1.4.5-lts.1",
+    "nodemailer": "^10.6.0",
+    "twilio": "^6.3.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  }
+}
+{
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://YOUR-CLOUDFLARE-URL/api"
+      }
+    }
+  }
+}

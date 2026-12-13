@@ -25,9 +25,13 @@ export function SignInScreen() {
     setBusy(true);
     setError('');
     try {
+      await api.get('/health');
       const response = await api.post('/auth/login', { username: username.trim(), password });
       const data = response.data as { token?: string; user?: User; message?: string };
       if (!data.token || !data.user) throw new Error('The server response did not contain a login session.');
+      if (data.user.role !== 'staff') {
+        throw new Error('Admin accounts should use the website. Sign in with an authorized staff account.');
+      }
       await setAuthenticated(data.token, data.user);
     } catch (reason) {
       setError(getErrorMessage(reason));
@@ -99,32 +103,9 @@ export function ClassSelectScreen() {
   );
 }
 
-const adminActions: Array<{
-  label: string;
-  route: keyof RootStackParamList;
-  tone?: 'blue' | 'purple' | 'green' | 'red';
-  daily?: boolean;
-  overview?: boolean;
-  periods?: boolean;
-}> = [
-  { label: 'Student Registration Requests', route: 'Requests' },
-  { label: 'Upload Students', route: 'ExcelUpload' },
-  { label: 'Students Data', route: 'Students' },
-  { label: 'Daily Report', route: 'Reports', daily: true },
-  { label: 'Detailed Report', route: 'Reports' },
-  { label: 'Admin Report Overview', route: 'Reports', overview: true },
-  { label: 'Period Attendance Report', route: 'Reports', periods: true },
-  { label: 'Period Attendance', route: 'Attendance' },
-  { label: 'Staff Management', route: 'Staff' },
-  { label: 'Messages', route: 'Messages' },
-  { label: 'Notification History', route: 'Notifications' },
-  { label: 'Delete Student Data', route: 'DeleteData', tone: 'red' },
-];
-
 export function DashboardScreen() {
   const navigation = useNavigation<Navigation>();
   const { user, clearSession, error: sessionError } = useSession();
-  const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   if (!user) return <Loading />;
 
@@ -141,37 +122,19 @@ export function DashboardScreen() {
 
   const academicYear = user.year === '1' ? '1st Year' : user.year === '2' ? '2nd Year' : user.year === '3' ? '3rd Year' : `${user.year}th Year`;
   const classId = user.classId || `${user.program === 'PG' ? 'PGCS' : 'CS'}${user.year}`;
+  const isStaff = user.role === 'staff';
 
   return (
     <Page>
-      <Card style={user.role === 'admin' ? { maxWidth: 480, alignSelf: 'center' } : undefined}>
-        <Text style={uiStyles.heading}>{user.role === 'admin'
-          ? 'Administrator'
-          : `Welcome, ${user.department} - ${user.program} ${academicYear} (${classId})`}</Text>
+      <Card>
+        <Text style={uiStyles.heading}>{isStaff
+          ? `Welcome, ${user.department} - ${user.program} ${academicYear} (${classId})`
+          : 'Staff account required'}</Text>
         <Notice tone="error">{sessionError}</Notice>
-        <View style={user.role === 'admin'
-          ? { marginTop: 16, width: '100%', maxWidth: 400, alignSelf: 'center', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 }
-          : { marginTop: 16 }}>
-          {user.role === 'admin' ? adminActions.map(({ label, route, tone, daily, overview, periods }) => (
-            <Button key={label} title={label} tone={tone || 'blue'} style={{ width: '48%', maxWidth: 190, margin: 0, borderRadius: 10, paddingHorizontal: 10 }} onPress={() => {
-              if (route === 'Reports') navigation.navigate('Reports', { daily, overview, periods });
-              else if (route === 'Attendance') navigation.navigate('Attendance', { mode: 'period' });
-              else if (route === 'Requests') navigation.navigate('Requests');
-              else if (route === 'Staff') navigation.navigate('Staff');
-              else if (route === 'ExcelUpload') navigation.navigate('ExcelUpload');
-              else if (route === 'Students') navigation.navigate('Students');
-              else if (route === 'DeleteData') navigation.navigate('DeleteData');
-              else if (route === 'Notifications') navigation.navigate('Notifications');
-              else if (route === 'Messages') navigation.navigate('Messages');
-            }} />
-          )) : (
-            <>
-              <Button title="Attendance" onPress={() => navigation.navigate('Attendance', { mode: 'period' })} />
-              <Button title="Daily Report" onPress={() => navigation.navigate('Reports', { daily: true })} />
-            </>
-          )}
+        {!isStaff && <Notice tone="error">Use the website for administration and sign in here with a staff account to mark attendance.</Notice>}
+        <View style={{ marginTop: 16 }}>
+          {isStaff && <Button title="Attendance" onPress={() => navigation.navigate('Attendance', { mode: 'period' })} />}
           <Button title={busy ? 'Logging out…' : 'Logout'} tone="red" onPress={logout} disabled={busy} />
-          <Notice tone="error">{error}</Notice>
         </View>
       </Card>
     </Page>

@@ -13,7 +13,6 @@ const {
     uploadStudentPhoto,
     deleteStudentPhoto,
     updateStudent,
-    updateParentSmsOptOut
 } = require('../controllers/studentController');
 const { protect } = require('../middleware/authMiddleware');
 const { requireRole, enforceClassScope } = require('../middleware/roleMiddleware');
@@ -56,13 +55,11 @@ router.get('/allyears', getAllYearsStudents);
 router.get('/:id/photo', requireRole('staff', 'admin'), getStudentPhoto);
 router.put('/:id/photo', requireRole('staff'), handlePhotoUpload, uploadStudentPhoto);
 router.delete('/:id/photo', requireRole('staff'), deleteStudentPhoto);
-router.post('/', requireRole('admin'), upload.single('photo'), addStudent);
-router.post('/register', requireRole('admin', 'staff'), enforceClassScope, addStudent);
-router.post('/batch', enforceClassScope, batchAddStudents);
-router.post('/upload', upload.single('file'), enforceClassScope, uploadExcel);
-router.patch('/:id/parent-sms-opt-out', requireRole('admin'), updateParentSmsOptOut);
+router.post('/register', requireRole('staff'), enforceClassScope, addStudent);
+router.post('/batch', requireRole('staff'), enforceClassScope, batchAddStudents);
+router.post('/upload', requireRole('staff'), upload.single('file'), enforceClassScope, uploadExcel);
 router.get('/:id', getStudentById);
-router.put('/:id', requireRole('admin', 'staff'), enforceClassScope, updateStudent);
-router.delete('/:id', requireRole('admin','staff'), enforceClassScope, deleteStudent);
+router.put('/:id', requireRole('staff'), enforceClassScope, updateStudent);
+router.delete('/:id', requireRole('staff'), enforceClassScope, deleteStudent);
 
 module.exports = router;

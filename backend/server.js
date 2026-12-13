@@ -152,8 +152,9 @@ process.on('unhandledRejection', (reason, promise) => {
 async function startServer() {
     app.listen(PORT, '0.0.0.0', () => {
         console.log(`Attendance Backend running on port ${PORT}`);
-        console.log(`API Base: http://localhost:${PORT}/api`);
-        console.log(`Health Check: http://localhost:${PORT}/api/health`);
+        console.log(`Server accessible on local network.`);
+        console.log(`API Base: http://0.0.0.0:${PORT}/api`);
+        console.log(`Health Check: http://0.0.0.0:${PORT}/api/health`);
         console.log(`Allowed CORS Origins: ${allowedOrigins.join(', ')}`);
         console.log('');
         console.log(`Environment: ${process.env.NODE_ENV}`);

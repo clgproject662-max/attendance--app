@@ -15,7 +15,7 @@ const connectDB = async () => {
             socketTimeoutMS: 45000,
         });
         
-        console.log(`MongoDB connected successfully`);
+        console.log(`MongoDB Atlas connected successfully`);
         console.log(`Database host: ${connection.connection.host}`);
         console.log(`Database name: ${connection.connection.name}`);
         return connection;

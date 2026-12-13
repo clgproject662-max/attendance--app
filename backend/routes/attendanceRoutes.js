@@ -32,12 +32,12 @@ const upload = multer({
 
 router.use(protect);
 
-router.get('/periods/report', enforceClassScope, getPeriodReport);
-router.get('/periods', enforceClassScope, getPeriodAttendance);
-router.post('/periods/mark', enforceClassScope, markPeriodAttendance);
+router.get('/periods/report', requireRole('admin', 'staff'), enforceClassScope, getPeriodReport);
+router.get('/periods', requireRole('admin', 'staff'), enforceClassScope, getPeriodAttendance);
+router.post('/periods/mark', requireRole('admin', 'staff'), enforceClassScope, markPeriodAttendance);
 router.patch('/periods/unlock', requireRole('admin'), unlockPeriodAttendance);
-router.get('/', enforceClassScope, getAttendance);
-router.post('/mark', enforceClassScope, (req, res, next) => {
+router.get('/', requireRole('admin', 'staff'), enforceClassScope, getAttendance);
+router.post('/mark', requireRole('admin', 'staff'), enforceClassScope, (req, res, next) => {
     if (req.body && req.body.period !== undefined && req.body.period !== null && req.body.period !== '') {
         return markPeriodAttendance(req, res, next);
     }

@@ -39,8 +39,12 @@ export function getErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data as { message?: string } | undefined;
     if (data?.message) return data.message;
-    if (error.code === 'ECONNABORTED') return 'The server took too long to respond. Try again.';
-    if (!error.response) return 'Cannot reach the attendance server. Check the API URL and network connection.';
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+      return `The attendance API at ${configuredUrl || 'the configured server'} timed out. Check that the backend is running and its /api/health endpoint is reachable.`;
+    }
+    if (!error.response) {
+      return `Cannot reach the attendance API at ${configuredUrl || 'an unset API URL'}. Check the deployed API URL, server status, internet connection, and HTTPS certificate.`;
+    }
   }
   return error instanceof Error ? error.message : 'The request could not be completed.';
 }

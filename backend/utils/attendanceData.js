@@ -28,6 +28,7 @@ function normalizePeriodRecord(record, period, scope = {}) {
         studentName: String(record.studentName || record.name || '').trim(),
         status: record.status,
         recordedBy: record.recordedBy,
+        locked: record.locked,
         attendanceMode: 'period'
     };
 }
@@ -47,13 +48,6 @@ async function getPeriodAttendanceRecords(filter) {
     ]);
 
     const recordsByKey = new Map();
-    legacyRecords.forEach((record) => {
-        const normalized = normalizePeriodRecord(record, record.period);
-        if (normalized.studentId && VALID_PERIODS.includes(normalized.period)) {
-            recordsByKey.set(attendanceKey(normalized), normalized);
-        }
-    });
-
     periodSessions.forEach((session) => {
         (session.records || []).forEach((record) => {
             const normalized = normalizePeriodRecord(record, session.period, session);
@@ -61,11 +55,20 @@ async function getPeriodAttendanceRecords(filter) {
                 recordsByKey.set(attendanceKey(normalized), {
                     ...normalized,
                     attendanceMode: 'period',
-                    locked: session.locked,
+                    locked: record.locked === undefined ? session.locked : record.locked,
                     recordedBy: session.recordedBy
                 });
             }
         });
+    });
+
+    legacyRecords.forEach((record) => {
+        const normalized = normalizePeriodRecord(record, record.period);
+        const key = attendanceKey(normalized);
+        if (normalized.studentId && VALID_PERIODS.includes(normalized.period) &&
+            (normalized.locked !== undefined || !recordsByKey.has(key))) {
+            recordsByKey.set(key, normalized);
+        }
     });
 
     return [...recordsByKey.values()].sort((left, right) =>
@@ -76,9 +79,10 @@ async function getPeriodAttendanceRecords(filter) {
 }
 
 async function getPeriodAttendanceSession(scope) {
-    const [session, records] = await Promise.all([
+    const [session, records, attendanceRecords] = await Promise.all([
         PeriodAttendance.findOne(scope).lean(),
-        getPeriodAttendanceRecords(scope)
+        getPeriodAttendanceRecords(scope),
+        Attendance.collection.find({ ...scope, period: scope.period }).toArray()
     ]);
     if (!session && records.length === 0) return null;
 
@@ -90,16 +94,19 @@ async function getPeriodAttendanceSession(scope) {
         ])
     );
     records.forEach((record) => {
-        if (!recordsByStudentId.has(record.studentId)) {
-            recordsByStudentId.set(record.studentId, record);
-        }
+        recordsByStudentId.set(record.studentId, record);
     });
+
+    const canonicalAttendance = attendanceRecords.length > 0;
+    const locked = canonicalAttendance
+        ? attendanceRecords.every((record) => record.locked !== false)
+        : session ? session.locked : true;
 
     return {
         ...(session || scope),
         records: [...recordsByStudentId.values()],
-        locked: session ? session.locked : true,
-        legacy: !session
+        locked,
+        legacy: !session && !canonicalAttendance
     };
 }
 

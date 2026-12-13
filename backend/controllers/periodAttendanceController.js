@@ -1,38 +1,10 @@
 const PeriodAttendance = require('../models/PeriodAttendance');
+const Attendance = require('../models/Attendance');
 const Student = require('../models/Student');
 const {
     getPeriodAttendanceRecords,
     getPeriodAttendanceSession
 } = require('../utils/attendanceData');
-
-const INDIA_TIME_ZONE = 'Asia/Kolkata';
-const indiaDateTimeFormatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: INDIA_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23'
-});
-const PERIOD_ATTENDANCE_WINDOWS = {
-    1: { start: 9 * 60 + 30, end: 9 * 60 + 45, label: '9:30 AM to 9:45 AM' },
-    2: { start: 10 * 60 + 20, end: 10 * 60 + 30, label: '10:20 AM to 10:30 AM' },
-    3: { start: 11 * 60 + 15, end: 11 * 60 + 25, label: '11:15 AM to 11:25 AM' },
-    4: { start: 12 * 60 + 30, end: 12 * 60 + 40, label: '12:30 PM to 12:40 PM' },
-    5: { start: 13 * 60 + 20, end: 13 * 60 + 30, label: '1:20 PM to 1:30 PM' }
-};
-
-function getIndiaDateAndMinutes(now = new Date()) {
-    const parts = indiaDateTimeFormatter.formatToParts(now);
-    const value = (type) => parts.find((part) => part.type === type)?.value;
-    const hour = Number(value('hour'));
-    const minute = Number(value('minute'));
-    return {
-        date: `${value('year')}-${value('month')}-${value('day')}`,
-        minutes: hour * 60 + minute
-    };
-}
 
 function isValidAttendanceDate(date) {
     if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
@@ -111,6 +83,15 @@ function invalidDate(res) {
         success: false,
         message: 'Attendance date must be a valid YYYY-MM-DD date'
     });
+}
+
+async function withAttendanceTransaction(action) {
+    const session = await Attendance.startSession();
+    try {
+        return await session.withTransaction(() => action(session));
+    } finally {
+        await session.endSession();
+    }
 }
 
 async function getPeriodAttendance(req, res) {
@@ -247,30 +228,17 @@ async function markPeriodAttendance(req, res) {
     }
 
     try {
-        if (req.user.role === 'staff') {
-            const now = getIndiaDateAndMinutes();
-            const window = PERIOD_ATTENDANCE_WINDOWS[period];
-            const withinWindow = now.minutes >= window.start && now.minutes < window.end;
-            if (date !== now.date || !withinWindow) {
-                const unlockedRecord = await PeriodAttendance.findOne({
-                    ...scope,
-                    date,
-                    period,
-                    locked: false
-                }).lean();
-                if (!unlockedRecord) {
-                    if (date !== now.date) {
-                        return res.status(403).json({
-                            success: false,
-                            message: 'Staff can submit attendance only for the current date in India Standard Time.'
-                        });
-                    }
-                    return res.status(403).json({
-                        success: false,
-                        message: `Period ${period} attendance can only be submitted from ${window.label} IST.`
-                    });
-                }
-            }
+        const attendanceScope = { ...scope, date, period };
+        const [legacySession, existingMarks] = await Promise.all([
+            PeriodAttendance.findOne(attendanceScope).lean(),
+            Attendance.collection.find(attendanceScope).toArray()
+        ]);
+        if ((legacySession && legacySession.locked) ||
+            existingMarks.some((record) => record.locked !== false)) {
+            return res.status(409).json({
+                success: false,
+                message: `Period ${period} is locked. Ask an Admin to unlock it before making changes.`
+            });
         }
 
         const activeStudents = await Student.find({
@@ -303,23 +271,42 @@ async function markPeriodAttendance(req, res) {
             ...record,
             studentName: studentById.get(record.studentId).studentName || record.studentName
         }));
-        const record = await PeriodAttendance.findOneAndUpdate(
-            { ...scope, date, period, locked: { $ne: true } },
-            {
-                $set: {
-                    ...scope,
-                    date,
-                    period,
-                    records,
-                    locked: true,
-                    lockedAt: new Date(),
-                    recordedBy: req.user._id || req.user.id,
-                    unlockedAt: null,
-                    unlockedBy: null
-                }
-            },
-            { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
-        );
+        const recordedBy = req.user._id || req.user.id;
+        const lockedAt = new Date();
+        const writeOperations = records.map((record) => ({
+            updateOne: {
+                filter: { ...attendanceScope, studentId: record.studentId, locked: { $ne: true } },
+                update: {
+                    $set: {
+                        ...attendanceScope,
+                        studentId: record.studentId,
+                        studentName: record.studentName,
+                        status: record.status,
+                        recordedBy,
+                        locked: true,
+                        lockedAt,
+                        unlockedAt: null,
+                        unlockedBy: null
+                    }
+                },
+                upsert: true
+            }
+        }));
+        await withAttendanceTransaction(async (session) => {
+            await Attendance.bulkWrite(writeOperations, { session });
+            if (legacySession) {
+                await PeriodAttendance.updateOne(attendanceScope, {
+                    $set: { locked: true, lockedAt, unlockedAt: null, unlockedBy: null }
+                }, { session });
+            }
+        });
+        const record = {
+            ...attendanceScope,
+            records,
+            locked: true,
+            lockedAt,
+            recordedBy
+        };
         return res.json({
             success: true,
             message: `Period ${period} attendance saved and locked.`,
@@ -350,43 +337,38 @@ async function unlockPeriodAttendance(req, res) {
         return res.status(400).json({ success: false, message: 'A valid department, programme, year, and class are required.' });
     }
     try {
-        let record = await PeriodAttendance.findOneAndUpdate(
-            { ...scope, date, period, locked: true },
-            {
-                $set: {
-                    locked: false,
-                    unlockedAt: new Date(),
-                    unlockedBy: req.user._id || req.user.id
-                }
-            },
-            { new: true, runValidators: true }
-        );
-        if (!record) {
-            const legacySession = await getPeriodAttendanceSession({ ...scope, date, period });
-            if (legacySession && legacySession.legacy) {
-                record = await PeriodAttendance.findOneAndUpdate(
-                    { ...scope, date, period },
-                    {
-                        $set: {
-                            ...scope,
-                            date,
-                            period,
-                            records: legacySession.records,
-                            locked: false,
-                            unlockedAt: new Date(),
-                            unlockedBy: req.user._id || req.user.id
-                        }
-                    },
-                    { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
-                );
-            }
-        }
-        if (!record) {
+        const attendanceScope = { ...scope, date, period };
+        const [legacySession, attendanceRecords] = await Promise.all([
+            PeriodAttendance.findOne(attendanceScope).lean(),
+            Attendance.collection.find(attendanceScope).toArray()
+        ]);
+        if (!legacySession && attendanceRecords.length === 0) {
             return res.status(404).json({
                 success: false,
                 message: 'No locked attendance record was found for this class, date, and period.'
             });
         }
+        const unlockedAt = new Date();
+        const unlockedBy = req.user._id || req.user.id;
+        await withAttendanceTransaction(async (session) => {
+            if (attendanceRecords.length > 0) {
+                await Attendance.updateMany(attendanceScope, {
+                    $set: { locked: false, unlockedAt, unlockedBy }
+                }, { session });
+            }
+            if (legacySession) {
+                await PeriodAttendance.updateOne(attendanceScope, {
+                    $set: { locked: false, unlockedAt, unlockedBy }
+                }, { session });
+            }
+        });
+        const record = {
+            ...attendanceScope,
+            records: attendanceRecords,
+            locked: false,
+            unlockedAt,
+            unlockedBy
+        };
         return res.json({
             success: true,
             message: `Period ${period} attendance unlocked.`,

@@ -5,11 +5,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { SessionProvider, useSession } from './src/session';
 import { RootStackParamList } from './src/routes';
-import {
-  AttendanceScreen, DeleteDataScreen, ExcelTemplateScreen, ExcelUploadScreen, MessagesScreen,
-  NotificationsScreen, ReportsScreen, RequestFormScreen, RequestsScreen,
-  StaffManagementScreen, StudentFormScreen, StudentsScreen,
-} from './src/WorkflowScreens';
+import { AttendanceScreen } from './src/WorkflowScreens';
 import { ClassSelectScreen, DashboardScreen, SignInScreen } from './src/AuthScreens';
 import { palette } from './src/ui';
 
@@ -25,12 +21,13 @@ function Navigation() {
     );
   }
 
-  const classRequired = user?.role === 'staff' && (!user.classId || user.year === 'All');
+  const isStaff = user?.role === 'staff';
+  const classRequired = isStaff && (!user.classId || user.year === 'All');
   return (
     <NavigationContainer>
       <Stack.Navigator
         key={user ? `${user.role}:${user.classId || user.year}` : 'signed-out'}
-        initialRouteName={!user ? 'SignIn' : classRequired ? 'ClassSelect' : 'Dashboard'}
+        initialRouteName={!user ? 'SignIn' : isStaff && classRequired ? 'ClassSelect' : 'Dashboard'}
         screenOptions={{
           headerShown: false,
           animation: 'none',
@@ -40,36 +37,15 @@ function Navigation() {
       >
         {!user ? (
           <Stack.Screen name="SignIn" component={SignInScreen} />
-        ) : classRequired ? (
+        ) : isStaff && classRequired ? (
           <Stack.Screen name="ClassSelect" component={ClassSelectScreen} />
-        ) : user.role === 'admin' ? (
+        ) : isStaff ? (
           <>
             <Stack.Screen name="Dashboard" component={DashboardScreen} />
             <Stack.Screen name="Attendance" component={AttendanceScreen} />
-            <Stack.Screen name="Students" component={StudentsScreen} />
-            <Stack.Screen name="Staff" component={StaffManagementScreen} />
-            <Stack.Screen name="StudentForm" component={StudentFormScreen} />
-            <Stack.Screen name="Requests" component={RequestsScreen} />
-            <Stack.Screen name="ExcelUpload" component={ExcelUploadScreen} />
-            <Stack.Screen name="ExcelTemplate" component={ExcelTemplateScreen} />
-            <Stack.Screen name="Reports" component={ReportsScreen} />
-            <Stack.Screen name="Notifications" component={NotificationsScreen} />
-            <Stack.Screen name="DeleteData" component={DeleteDataScreen} />
-            <Stack.Screen name="Messages" component={MessagesScreen} />
           </>
         ) : (
-          <>
-            <Stack.Screen name="Dashboard" component={DashboardScreen} />
-            <Stack.Screen name="Attendance" component={AttendanceScreen} />
-            <Stack.Screen name="Students" component={StudentsScreen} />
-            <Stack.Screen name="StudentForm" component={StudentFormScreen} />
-            <Stack.Screen name="Requests" component={RequestsScreen} />
-            <Stack.Screen name="RequestForm" component={RequestFormScreen} />
-            <Stack.Screen name="ExcelUpload" component={ExcelUploadScreen} />
-            <Stack.Screen name="ExcelTemplate" component={ExcelTemplateScreen} />
-            <Stack.Screen name="Reports" component={ReportsScreen} />
-            <Stack.Screen name="Messages" component={MessagesScreen} />
-          </>
+          <Stack.Screen name="Dashboard" component={DashboardScreen} />
         )}
       </Stack.Navigator>
     </NavigationContainer>

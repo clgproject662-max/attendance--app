@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "b773f008-ea87-44bf-b3ce-0d3701c55877"
+      }
+    },
+    "android": {
+      "package": "com.leo11vv.attendanceapp"
+    }
+  }
+}

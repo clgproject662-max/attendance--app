@@ -94,6 +94,66 @@ async function runTests() {
     const adminUser = { role: 'admin', department: 'Administration' };
     const staffCS1 = { role: 'staff', department: 'Computer Science', year: '1' };
 
+    const studentRoutes = require('../routes/studentRoutes');
+    const reportRoutes = require('../routes/reportRoutes');
+    const studentWriteRoutes = studentRoutes.stack.filter(layer =>
+        layer.route && Object.keys(layer.route.methods).some(method =>
+            method !== 'get' && method !== 'head' && method !== 'options'
+        )
+    );
+    assert(studentWriteRoutes.length > 0, 'Student write routes remain available for staff');
+    const directStudentCreateRoute = studentRoutes.stack.some(layer =>
+        layer.route && layer.route.path === '/' && layer.route.methods.post
+    );
+    assert(!directStudentCreateRoute, 'Direct student creation route is unavailable');
+    for (const layer of studentWriteRoutes) {
+        let staffCanProceed = false;
+        layer.route.stack[0].handle(
+            { user: { role: 'staff' }, body: {}, query: {}, params: {}, headers: {} },
+            { status() { return this; }, json() { return this; } },
+            () => { staffCanProceed = true; }
+        );
+        assert(staffCanProceed, `Staff can access ${Object.keys(layer.route.methods)[0].toUpperCase()} ${layer.route.path}`);
+
+        const request = { user: { role: 'admin' }, body: {}, query: {}, params: {}, headers: {} };
+        const response = {
+            status(code) {
+                this.statusCode = code;
+                return this;
+            },
+            json(body) {
+                this.body = body;
+                return this;
+            }
+        };
+        for (const routeMiddleware of layer.route.stack) {
+            let nextCalled = false;
+            routeMiddleware.handle(request, response, () => { nextCalled = true; });
+            if (!nextCalled) break;
+        }
+        const method = Object.keys(layer.route.methods).find(name =>
+            name !== 'get' && name !== 'head' && name !== 'options'
+        );
+        assert(response.statusCode === 403, `Admin is blocked from ${method.toUpperCase()} ${layer.route.path}`);
+    }
+    for (const routePath of ['/', '/:id/photo']) {
+        const layer = studentRoutes.stack.find(item =>
+            item.route && item.route.path === routePath && item.route.methods.get
+        );
+        assert(Boolean(layer), `Student view route ${routePath} remains available`);
+        let adminCanView = false;
+        layer.route.stack[0].handle(
+            { user: { role: 'admin' }, body: {}, query: {}, params: {}, headers: {} },
+            { status() { return this; }, json() { return this; } },
+            () => { adminCanView = true; }
+        );
+        assert(adminCanView, `Admin can access student view route ${routePath}`);
+    }
+    const classDeleteRoute = reportRoutes.stack.some(layer =>
+        layer.route && layer.route.path === '/class' && layer.route.methods.delete
+    );
+    assert(!classDeleteRoute, 'Admin cannot delete class student records through reports');
+
     // Staff accessing CS Year 1 -> Allowed
     const staffCanAccessOwn = (staffCS1.department === 'Computer Science' && staffCS1.year === '1');
     assert(staffCanAccessOwn === true, 'Staff can access their own department (CS) and year (1)');

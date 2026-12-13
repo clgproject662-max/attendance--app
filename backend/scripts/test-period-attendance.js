@@ -45,20 +45,28 @@ async function runTests() {
 
     const originalFindOne = PeriodAttendance.findOne;
     const originalFindOneAndUpdate = PeriodAttendance.findOneAndUpdate;
+    const originalPeriodUpdateOne = PeriodAttendance.updateOne;
     const originalFind = PeriodAttendance.find;
     const originalStudentFind = Student.find;
     const originalStudentCountDocuments = Student.countDocuments;
     const originalAttendanceFind = Attendance.find;
     const originalAttendanceCollectionFind = Attendance.collection.find;
     const originalAttendanceBulkWrite = Attendance.bulkWrite;
+    const originalAttendanceUpdateMany = Attendance.updateMany;
+    const originalAttendanceStartSession = Attendance.startSession;
     const originalStudentDeleteMany = Student.deleteMany;
     const originalAttendanceCountDocuments = Attendance.countDocuments;
     const originalAttendanceDeleteMany = Attendance.deleteMany;
     const originalPeriodAggregate = PeriodAttendance.aggregate;
     const originalPeriodDeleteMany = PeriodAttendance.deleteMany;
     let storedRecord = null;
+    let periodRows = [];
 
     try {
+        Attendance.startSession = async () => ({
+            withTransaction: async action => action({}),
+            endSession: async () => {}
+        });
         PeriodAttendance.findOne = () => ({
             lean: async () => storedRecord
         });
@@ -68,7 +76,50 @@ async function runTests() {
                 lean: async () => storedRecord ? [storedRecord] : []
             })
         });
-        Attendance.collection.find = () => ({ toArray: async () => [] });
+        Attendance.collection.find = filter => ({
+            toArray: async () => periodRows.filter(record => Object.entries(filter).every(([key, value]) => {
+                if (value && typeof value === 'object') {
+                    if (value.$in && !value.$in.includes(record[key])) return false;
+                    if (value.$gte && record[key] < value.$gte) return false;
+                    if (value.$lte && record[key] > value.$lte) return false;
+                    return true;
+                }
+                return record[key] === value;
+            }))
+        });
+        Attendance.bulkWrite = async operations => {
+            operations.forEach(operation => {
+                const { filter, update } = operation.updateOne;
+                let record = periodRows.find(item =>
+                    Object.keys(filter).every(key => {
+                        if (key === 'locked' && filter.locked && filter.locked.$ne === true) {
+                            return item.locked !== true;
+                        }
+                        return item[key] === filter[key];
+                    })
+                );
+                if (!record) {
+                    record = { ...filter };
+                    periodRows.push(record);
+                }
+                Object.assign(record, update.$set);
+            });
+        };
+        const periodBulkWrite = Attendance.bulkWrite;
+        Attendance.updateMany = async (filter, update) => {
+            periodRows.forEach(record => {
+                if (Object.keys(filter).every(key => record[key] === filter[key])) {
+                    Object.assign(record, update.$set);
+                }
+            });
+            return { matchedCount: periodRows.length };
+        };
+        PeriodAttendance.updateOne = async (filter, update) => {
+            if (storedRecord && Object.keys(filter).every(key => storedRecord[key] === filter[key])) {
+                Object.assign(storedRecord, update.$set);
+            }
+            return { matchedCount: storedRecord ? 1 : 0 };
+        };
         Student.find = () => ({
             select: () => ({
                 lean: async () => [
@@ -93,7 +144,7 @@ async function runTests() {
         assert(PeriodAttendance.schema.path('period'), 'period field is defined');
         assert(PeriodAttendance.schema.path('locked'), 'lock field is defined');
         assert(PeriodAttendance.schema.path('records'), 'per-student records are defined');
-        assert.notStrictEqual(PeriodAttendance.collection.name, Attendance.collection.name, 'legacy daily records remain in a separate collection');
+        assert.notStrictEqual(PeriodAttendance.collection.name, Attendance.collection.name, 'legacy period sessions remain available for compatibility');
         assert(
             PeriodAttendance.schema.indexes().some(([index, options]) =>
                 options.unique && index.date && index.classId && index.period
@@ -137,17 +188,6 @@ async function runTests() {
             body: { ...staffRequest.body, period: 6 }
         });
         assert.strictEqual(invalidPeriod.statusCode, 400, 'periods outside 1-5 are rejected');
-
-        const outsideWindow = await call(controller.markPeriodAttendance, {
-            ...staffRequest,
-            body: { ...staffRequest.body, period: 2 }
-        });
-        assert.strictEqual(outsideWindow.statusCode, 403, 'staff cannot submit a period outside its attendance window');
-
-        currentTestTime = new RealDate('2026-11-22T04:15:00.000Z');
-        const closedAtEnd = await call(controller.markPeriodAttendance, staffRequest);
-        assert.strictEqual(closedAtEnd.statusCode, 403, 'period submission closes at the end of its time window');
-        currentTestTime = new RealDate('2026-11-22T04:05:00.000Z');
 
         const duplicateStudent = await call(controller.markPeriodAttendance, {
             ...staffRequest,
@@ -203,6 +243,8 @@ async function runTests() {
         assert.strictEqual(saved.body.record.locked, true, 'saved period is locked');
         assert.strictEqual(saved.body.record.records[0].studentId, '26UCS002', 'register numbers are normalized');
         assert.strictEqual(saved.body.record.records[0].status, 'absent', 'statuses are preserved');
+        assert.strictEqual(periodRows.length, 2, 'new period marks are stored as per-student Attendance records');
+        assert(periodRows.every(record => record.period === 1), 'new period marks use the shared Attendance collection model');
 
         const blockedUpdate = await call(controller.markPeriodAttendance, staffRequest);
         assert.strictEqual(blockedUpdate.statusCode, 409, 'locked period cannot be overwritten by staff');
@@ -216,8 +258,9 @@ async function runTests() {
 
         currentTestTime = new RealDate('2026-11-22T08:30:00.000Z');
         const resubmitted = await call(controller.markPeriodAttendance, staffRequest);
-        assert.strictEqual(resubmitted.statusCode, 200, 'staff can correct an admin-unlocked period outside its attendance window');
+        assert.strictEqual(resubmitted.statusCode, 200, 'staff can correct an admin-unlocked period');
         assert.strictEqual(resubmitted.body.record.locked, true, 'resubmission locks the period again');
+        assert(periodRows.every(record => record.locked), 'resubmitted Attendance marks are locked');
 
         const existing = await call(controller.getPeriodAttendance, {
             user: staffRequest.user,
@@ -306,8 +349,8 @@ async function runTests() {
         Student.find = () => ({
             select: () => ({
                 lean: async () => [
-                    { studentId: '26UCS001', studentName: 'Student One' },
-                    { studentId: '26UCS002', studentName: 'Student Two' }
+                    { studentId: '26UCS001', studentName: 'Student One', department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1', status: 'active' },
+                    { studentId: '26UCS002', studentName: 'Student Two', department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1', status: 'active' }
                 ]
             })
         });
@@ -328,12 +371,68 @@ async function runTests() {
         assert.strictEqual(adminDailyReport.body.reportData[0].present, 1, 'daily report counts daily attendance from Attendance');
         assert.strictEqual(adminDailyReport.body.reportData[0].absent, 1, 'daily report counts period absence from PeriodAttendance');
         assert.strictEqual(adminDailyReport.body.reportData[0].percentage, '50%', 'daily report percentage uses recorded marks');
+        assert.strictEqual(adminDailyReport.body.reportData[0].isSummary, true, 'website report marks each class summary for rendering and PDF export');
         assert.deepStrictEqual(
             adminDailyReport.body.reportData[0].absentStudents.map(student => [student.studentId, student.studentName, student.period]),
             [['26UCS002', 'Student Two', 1]],
             'admin report resolves absent student name and register number'
         );
         assert.strictEqual(adminDailyReport.body.reportData[0].periodBreakdown[0].absent, 1, 'period-wise totals remain available');
+
+        let selectedStudentFilter;
+        Student.find = filter => {
+            selectedStudentFilter = filter;
+            return {
+                select: () => ({
+                    lean: async () => [
+                        { studentId: '26UCS001', studentName: 'Student One', department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1', status: 'active' },
+                        { studentId: '26UCS002', studentName: 'Student Two', department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1', status: 'active' }
+                    ]
+                })
+            };
+        };
+        Attendance.collection.find = filter => ({
+            toArray: async () => filter.period === 2 ? [
+                { ...duplicateLegacyPeriod, period: 2, studentId: '26UCS001', status: 'present', locked: true },
+                { ...duplicateLegacyPeriod, period: 2, studentId: '26UCS002', status: 'absent', locked: true }
+            ] : []
+        });
+        PeriodAttendance.find = () => ({ lean: async () => [] });
+        const selectedPeriodReport = await call(reportController.getDailyReport, {
+            user: { role: 'admin' },
+            query: {
+                date: '2026-11-22',
+                program: 'UG',
+                department: 'Computer Science',
+                classId: 'CS1',
+                period: '2'
+            }
+        });
+        assert.strictEqual(selectedPeriodReport.statusCode, 200, 'admin daily report accepts a single-period filter');
+        assert.strictEqual(selectedStudentFilter.classId, 'CS1', 'admin class filter scopes the report roster');
+        assert.strictEqual(selectedStudentFilter.department, 'Computer Science', 'admin department filter scopes the report roster');
+        assert.strictEqual(selectedPeriodReport.body.reportData.length, 1, 'admin class filter returns only the selected class');
+        assert.strictEqual(selectedPeriodReport.body.reportData[0].periodBreakdown[0].status, 'pending', 'unselected periods are excluded from a period-filtered report');
+        assert.strictEqual(selectedPeriodReport.body.reportData[0].periodBreakdown[1].present, 1, 'selected period results drive the report values');
+        assert.strictEqual(selectedPeriodReport.body.reportData[0].periodBreakdown[1].absent, 1, 'selected period absences are returned to the report and PDF');
+        const invalidDateReport = await call(reportController.getDailyReport, {
+            user: { role: 'admin' },
+            query: { date: '2026-02-31' }
+        });
+        assert.strictEqual(invalidDateReport.statusCode, 400, 'daily report rejects impossible calendar dates');
+
+        Attendance.collection.find = filter => ({
+            toArray: async () => filter.period === null
+                ? [{ ...duplicateLegacyPeriod, period: null, status: 'present' }]
+                : []
+        });
+        PeriodAttendance.find = () => ({ lean: async () => [mixedSession] });
+        const staffDailyReport = await call(reportController.getStaffDailyReport, {
+            user: staffRequest.user,
+            query: { date: '2026-11-22' }
+        });
+        assert.strictEqual(staffDailyReport.body.periods.length, 5, 'staff daily API returns the five-period website response');
+        assert.strictEqual(staffDailyReport.body.periods[0].submitted, true, 'staff daily API reports submitted periods');
 
         const dailyRows = [];
         storedRecord = null;
@@ -404,6 +503,23 @@ async function runTests() {
         assert.strictEqual(dailyRead.body.records.length, 2, 'mobile and website daily reads share the daily collection');
 
         storedRecord = null;
+        periodRows = [];
+        const dailyBulkWrite = Attendance.bulkWrite;
+        Attendance.bulkWrite = periodBulkWrite;
+        const dailyCollectionFind = Attendance.collection.find;
+        Attendance.collection.find = filter => ({
+            toArray: async () => periodRows.filter(record =>
+                Object.entries(filter).every(([key, value]) => {
+                    if (value && typeof value === 'object') {
+                        if (value.$in && !value.$in.includes(record[key])) return false;
+                        if (value.$gte && record[key] < value.$gte) return false;
+                        if (value.$lte && record[key] > value.$lte) return false;
+                        return true;
+                    }
+                    return record[key] === value;
+                })
+            )
+        });
         PeriodAttendance.find = filter => ({
             lean: async () => filter.classId === 'CS1' && storedRecord ? [storedRecord] : [],
             select: () => ({ lean: async () => filter.classId === 'CS1' && storedRecord ? [storedRecord] : [] })
@@ -421,6 +537,8 @@ async function runTests() {
             query: { date: '2026-11-22', period: '1' }
         });
         assert.strictEqual(mobilePeriodRead.body.record.records.length, 2, 'mobile period read sees the website period submission');
+        Attendance.collection.find = dailyCollectionFind;
+        Attendance.bulkWrite = dailyBulkWrite;
 
         let dailyStudentFilter;
         let dailyAttendanceFilter;
@@ -429,8 +547,8 @@ async function runTests() {
             return {
                 select: () => ({
                     lean: async () => [
-                        { studentId: '26UCS001', studentName: 'Student One' },
-                        { studentId: '26UCS002', studentName: 'Student Two' }
+                        { studentId: '26UCS001', studentName: 'Student One', department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1', status: 'active' },
+                        { studentId: '26UCS002', studentName: 'Student Two', department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1', status: 'active' }
                     ]
                 })
             };
@@ -479,12 +597,38 @@ async function runTests() {
         Student.countDocuments = async () => 2;
         Attendance.countDocuments = async () => 3;
         PeriodAttendance.aggregate = async () => [{ attendanceCount: 6 }];
+        const summarySession = {
+            date: '2026-11-22',
+            department: 'Computer Science',
+            program: 'UG',
+            year: '1',
+            classId: 'CS1',
+            period: 1,
+            locked: true,
+            records: [
+                { studentId: '26UCS001', studentName: 'Student One', status: 'present' },
+                { studentId: '26UCS002', studentName: 'Student Two', status: 'absent' }
+            ]
+        };
+        PeriodAttendance.find = () => ({ lean: async () => [summarySession] });
+        Attendance.collection.find = filter => ({
+            toArray: async () => filter.period === null
+                ? [
+                    { studentId: '26UCS001', date: '2026-11-22', status: 'present', period: null },
+                    { studentId: '26UCS002', date: '2026-11-22', status: 'absent', period: null },
+                    { studentId: '26UCS003', date: '2026-11-22', status: 'present', period: null }
+                ]
+                : [
+                    { date: '2026-11-22', department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1', period: 1, studentId: '26UCS001', status: 'present', locked: true }
+                ]
+        });
         const summary = await call(reportController.getClassSummary, {
             user: { role: 'admin' },
             query: { department: 'Computer Science', program: 'UG', year: '1' }
         });
-        assert.strictEqual(summary.body.attendanceCount, 9, 'class preview counts legacy and period attendance records');
-        assert.strictEqual(summary.body.periodAttendanceCount, 6, 'class preview reports period records separately');
+        assert.strictEqual(summary.body.attendanceCount, 5, 'class preview deduplicates migrated and legacy period records');
+        assert.strictEqual(summary.body.dailyAttendanceCount, 3, 'class preview counts daily marks separately');
+        assert.strictEqual(summary.body.periodAttendanceCount, 2, 'class preview counts unique period marks');
 
         Student.find = () => ({ select: () => ({ lean: async () => [] }) });
         Student.deleteMany = async () => ({ deletedCount: 2 });
@@ -494,8 +638,9 @@ async function runTests() {
             user: { role: 'admin' },
             body: { department: 'Computer Science', program: 'UG', year: '1' }
         });
-        assert.strictEqual(deleted.body.deletedAttendance, 9, 'class deletion counts legacy and period attendance entries');
-        assert.strictEqual(deleted.body.deletedPeriodRecords, 6, 'class deletion reports period entries');
+        assert.strictEqual(deleted.body.deletedAttendance, 5, 'class deletion counts unique attendance marks');
+        assert.strictEqual(deleted.body.deletedDailyAttendance, 3, 'class deletion reports daily marks separately');
+        assert.strictEqual(deleted.body.deletedPeriodRecords, 2, 'class deletion reports unique period entries');
 
         console.log('Period attendance tests passed.');
     } finally {
@@ -507,6 +652,9 @@ async function runTests() {
         Attendance.find = originalAttendanceFind;
         Attendance.collection.find = originalAttendanceCollectionFind;
         Attendance.bulkWrite = originalAttendanceBulkWrite;
+        Attendance.updateMany = originalAttendanceUpdateMany;
+        Attendance.startSession = originalAttendanceStartSession;
+        PeriodAttendance.updateOne = originalPeriodUpdateOne;
         Student.deleteMany = originalStudentDeleteMany;
         Attendance.countDocuments = originalAttendanceCountDocuments;
         Attendance.deleteMany = originalAttendanceDeleteMany;

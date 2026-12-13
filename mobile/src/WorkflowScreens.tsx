@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, FlatList, Image, Pressable, ScrollView, Switch, Text, View,
+  Alert, FlatList, Image, Pressable, ScrollView, Text, View,
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
@@ -19,26 +19,12 @@ type Navigation = NativeStackNavigationProp<RootStackParamList>;
 type NativeFile = { uri: string; name: string; type: string };
 type NativeFormData = FormData & { append(name: string, value: NativeFile): void };
 const departments = ['Computer Science', 'Information Technology', 'Tamil', 'English'];
-const periodAttendanceSchedule: Record<string, { start: number; end: number; label: string }> = {
-  '1': { start: 9 * 60 + 30, end: 9 * 60 + 45, label: '9:30 AM–9:45 AM' },
-  '2': { start: 10 * 60 + 20, end: 10 * 60 + 30, label: '10:20 AM–10:30 AM' },
-  '3': { start: 11 * 60 + 15, end: 11 * 60 + 25, label: '11:15 AM–11:25 AM' },
-  '4': { start: 12 * 60 + 30, end: 12 * 60 + 40, label: '12:30 PM–12:40 PM' },
-  '5': { start: 13 * 60 + 20, end: 13 * 60 + 30, label: '1:20 PM–1:30 PM' },
-};
 const indiaDateFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Kolkata',
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
 });
-const indiaTimeFormatter = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Kolkata',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-
 type PeriodReportSummary = {
   period: number;
   records: number;
@@ -61,18 +47,6 @@ function todayInIndia(): string {
   const parts = indiaDateFormatter.formatToParts(new Date());
   const value = (type: string) => parts.find((part) => part.type === type)?.value;
   return `${value('year')}-${value('month')}-${value('day')}`;
-}
-
-function getIndiaMinutesNow(): number {
-  const parts = indiaTimeFormatter.formatToParts(new Date());
-  const hour = Number(parts.find((part) => part.type === 'hour')?.value);
-  const minute = Number(parts.find((part) => part.type === 'minute')?.value);
-  return hour * 60 + minute;
-}
-
-function isPeriodWindowOpen(period: string, minutes: number): boolean {
-  const window = periodAttendanceSchedule[period];
-  return minutes >= window.start && minutes < window.end;
 }
 
 function yearLabel(year: string): string {
@@ -111,7 +85,6 @@ export function AttendanceScreen() {
   const periodMode = route.params?.mode === 'period';
   const [date, setDate] = useState(todayInIndia());
   const [period, setPeriod] = useState('1');
-  const [indiaMinutes, setIndiaMinutes] = useState(getIndiaMinutesNow);
   const [department, setDepartment] = useState(user?.role === 'admin' ? 'Computer Science' : user?.department || 'Computer Science');
   const [program, setProgram] = useState<'UG' | 'PG'>(user?.program === 'PG' ? 'PG' : 'UG');
   const [year, setYear] = useState(user?.year && user.year !== 'All' ? user.year : '1');
@@ -119,7 +92,6 @@ export function AttendanceScreen() {
   const [students, setStudents] = useState<Student[]>([]);
   const [attendance, setAttendance] = useState<Record<string, 'present' | 'absent'>>({});
   const [periodLocked, setPeriodLocked] = useState(false);
-  const [periodCorrectionAllowed, setPeriodCorrectionAllowed] = useState(false);
   const [absenceReport, setAbsenceReport] = useState<{
     date: string;
     period: string;
@@ -131,15 +103,9 @@ export function AttendanceScreen() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
-  useEffect(() => {
-    const timer = setInterval(() => setIndiaMinutes(getIndiaMinutesNow()), 15000);
-    return () => clearInterval(timer);
-  }, []);
-
   const load = useCallback(async () => {
     if (!user) return;
     setAbsenceReport(null);
-    setPeriodCorrectionAllowed(false);
     setLoading(true);
     setError('');
     try {
@@ -164,7 +130,6 @@ export function AttendanceScreen() {
       setStudents(nextStudents);
       setAttendance(current);
       setPeriodLocked(periodMode && Boolean(attendanceResponse.data.record?.locked));
-      setPeriodCorrectionAllowed(periodMode && Boolean(attendanceResponse.data.record) && !attendanceResponse.data.record?.locked);
       if (periodMode && attendanceResponse.data.record) {
         setAbsenceReport({
           date,
@@ -185,10 +150,6 @@ export function AttendanceScreen() {
   }, [load]));
 
   async function submit() {
-    if (periodMode && user?.role === 'staff' && !periodCorrectionAllowed && !isPeriodWindowOpen(period, getIndiaMinutesNow())) {
-      setError(`Period ${period} attendance can only be submitted from ${periodAttendanceSchedule[period].label} IST.`);
-      return;
-    }
     if (!students.length) {
       setError('There are no active students in this class.');
       return;
@@ -225,7 +186,6 @@ export function AttendanceScreen() {
           absentees: getAbsentStudents(savedRecords),
         });
         setPeriodLocked(true);
-        setPeriodCorrectionAllowed(false);
       }
     } catch (reason) {
       setError(getErrorMessage(reason));
@@ -255,7 +215,6 @@ export function AttendanceScreen() {
                 classId,
               });
               setPeriodLocked(false);
-              setPeriodCorrectionAllowed(false);
               setAbsenceReport(null);
               setMessage(`Period ${period} is unlocked for corrections.`);
             } catch (reason) {
@@ -270,8 +229,6 @@ export function AttendanceScreen() {
   }
 
   const absentCount = Object.values(attendance).filter((value) => value === 'absent').length;
-  const periodWindowOpen = isPeriodWindowOpen(period, indiaMinutes);
-
   async function shareAbsenceReport() {
     if (!absenceReport || absenceReport.absentees.length === 0) return;
     try {
@@ -310,12 +267,6 @@ export function AttendanceScreen() {
         <Field label="Attendance date (YYYY-MM-DD)" value={date} onChangeText={setDate} editable={user?.role === 'admin'} />
         {periodMode && <ChoiceRow label="Period" options={['1', '2', '3', '4', '5']} value={period} onChange={setPeriod} />}
         <Text style={uiStyles.body}>Class: {user?.role === 'admin' ? classId : user?.classId || `${user?.program} ${yearLabel(user?.year || '1')}`}</Text>
-        {periodMode && <Text style={uiStyles.muted}>
-          Period {period} attendance window: {periodAttendanceSchedule[period].label} IST
-          {user?.role === 'staff'
-            ? (periodWindowOpen ? ' · Open now' : periodCorrectionAllowed ? ' · Correction unlocked' : ' · Closed')
-            : ''}
-        </Text>}
         {periodMode && <Text style={uiStyles.body}>Period status: {periodLocked ? 'Locked' : 'Not locked'}</Text>}
         <Text style={uiStyles.body}>Total: {students.length} · Present: {students.length - absentCount} · Absent: {absentCount}</Text>
         <Button title="Refresh" tone="clear" onPress={() => void load()} compact />
@@ -399,7 +350,7 @@ export function AttendanceScreen() {
           <View style={uiStyles.item}>
             <Text style={uiStyles.heading}>Period {absenceReport.period} Absentee Report</Text>
             <Text style={uiStyles.body}>
-              Date: {absenceReport.date} · Time: {periodAttendanceSchedule[absenceReport.period].label} IST · Class: {absenceReport.classId}
+              Date: {absenceReport.date} · Class: {absenceReport.classId}
             </Text>
             <Text style={uiStyles.body}>Absent: {absenceReport.absentees.length}</Text>
             {absenceReport.absentees.length > 0 ? (
@@ -419,7 +370,7 @@ export function AttendanceScreen() {
         <Button
           title={busy ? 'Submitting…' : periodMode ? 'Submit & Lock Period' : 'Submit Attendance'}
           onPress={() => void submit()}
-          disabled={busy || loading || (periodMode && periodLocked) || (periodMode && user?.role === 'staff' && !periodWindowOpen && !periodCorrectionAllowed)}
+          disabled={busy || loading || (periodMode && periodLocked)}
         />
       </Card>
     </Page>
@@ -464,6 +415,10 @@ export function StudentsScreen() {
   }, []);
 
   async function deleteStudent(student: Student) {
+    if (user?.role !== 'staff') {
+      setError('Only staff can modify student records.');
+      return;
+    }
     Alert.alert('Delete student', `Delete ${student.studentName} (${student.studentId})?`, [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -499,14 +454,14 @@ export function StudentsScreen() {
         ) : null}
         <Field label="Search by name or register number" value={search} onChangeText={setSearch} />
         <Row>
-          <Button title="Add Student" tone="green" onPress={() => navigation.navigate('StudentForm', {
+          {user?.role === 'staff' && <Button title="Add Student" tone="green" onPress={() => navigation.navigate('StudentForm', {
             department, program: program as 'UG' | 'PG', year,
             classId: getClassId(department, program, year),
-          })} />
+          })} />}
           <Button title="Refresh" tone="clear" onPress={() => void load()} />
         </Row>
         <Row>
-          <Button title="Export Excel" tone="green" compact onPress={() => {
+          {user?.role === 'staff' && <Button title="Export Excel" tone="green" compact onPress={() => {
             void shareSpreadsheet(`Students_${program}_${year}.xlsx`, visible.map((item, index) => ({
               Serial: item.serial || index + 1,
               'Register Number': item.studentId,
@@ -521,7 +476,7 @@ export function StudentsScreen() {
               UMIS: item.umisId || '',
               ABC: item.abcId || '',
             }))).catch((reason: unknown) => setError(getErrorMessage(reason)));
-          }} />
+          }} />}
           <Button title="Export PDF" tone="purple" compact onPress={() => {
             const columns = ['S.No.', 'Register Number', 'Student Name', 'Department', 'Programme', 'Year', 'Phone'];
             void sharePdf('Student Data', columns, visible.map((item, index) => [
@@ -555,23 +510,9 @@ export function StudentsScreen() {
                     <Text style={uiStyles.muted}>{item.studentId} · {item.department} · {item.program} {yearLabel(item.year)}</Text>
                     {item.parentSmsOptOut ? <Text style={uiStyles.muted}>Parent SMS opted out</Text> : null}
                   </View>
-                  <Button title="Edit" compact onPress={() => navigation.navigate('StudentForm', { student: item })} />
-                  <Button title="Delete" tone="red" compact onPress={() => void deleteStudent(item)} />
+                  {user?.role === 'staff' && <Button title="Edit" compact onPress={() => navigation.navigate('StudentForm', { student: item })} />}
+                  {user?.role === 'staff' && <Button title="Delete" tone="red" compact onPress={() => void deleteStudent(item)} />}
                 </Row>
-                {user?.role === 'admin' && (
-                  <Row>
-                    <Text style={uiStyles.body}>Parent SMS opt-out</Text>
-                    <Switch
-                      value={Boolean(item.parentSmsOptOut)}
-                      onValueChange={async (value) => {
-                        try {
-                          await api.patch(`/students/${encodeURIComponent(item._id)}/parent-sms-opt-out`, { parentSmsOptOut: value });
-                          await load();
-                        } catch (reason) { setError(getErrorMessage(reason)); }
-                      }}
-                    />
-                  </Row>
-                )}
               </View>
             )}
           />
@@ -586,13 +527,6 @@ export function StudentFormScreen() {
   const route = useRoute<RouteProp<RootStackParamList, 'StudentForm'>>();
   const { user } = useSession();
   const student = route.params?.student;
-  const initialDepartment = student?.department || route.params?.department || (user?.role === 'admin' ? 'Computer Science' : user?.department || 'Computer Science');
-  const initialProgram = student?.program || route.params?.program || (user?.program === 'PG' ? 'PG' : 'UG');
-  const initialYear = student?.year || route.params?.year || (user?.role === 'admin' ? '1' : user?.year || '1');
-  const [department, setDepartment] = useState(initialDepartment);
-  const [program, setProgram] = useState<'UG' | 'PG'>(initialProgram);
-  const [year, setYear] = useState(initialYear);
-  const [classId, setClassId] = useState(student?.classId || route.params?.classId || getClassId(initialDepartment, initialProgram, initialYear));
   const [studentName, setStudentName] = useState(student?.studentName || '');
   const [studentId, setStudentId] = useState(student?.studentId || '');
   const [phone, setPhone] = useState(student?.phone || '');
@@ -654,6 +588,10 @@ export function StudentFormScreen() {
   }
 
   async function save() {
+    if (user?.role !== 'staff') {
+      setError('Only staff can modify student records.');
+      return;
+    }
     if (!studentName.trim() || !studentId.trim()) {
       setError('Student name and register number are required.');
       return;
@@ -662,12 +600,12 @@ export function StudentFormScreen() {
     setError('');
     const payload = {
       studentName: studentName.trim(),
-      ...(user?.role === 'admin' || !student ? {
+      ...(!student ? {
         studentId: studentId.trim().toUpperCase(),
-        department: user?.role === 'admin' ? department : user?.department,
-        year: user?.role === 'admin' ? year : user?.year,
-        program: user?.role === 'admin' ? program : user?.program === 'PG' ? 'PG' : 'UG',
-        classId: user?.role === 'admin' ? classId : user?.classId,
+        department: user.department,
+        year: user.year,
+        program: user.program === 'PG' ? 'PG' : 'UG',
+        classId: user.classId,
       } : {}),
       phone, email, dateOfBirth, address, parentName, parentPhone,
       parentRelationship, gender, umisId, abcId, dayScholarHosteller,
@@ -680,19 +618,14 @@ export function StudentFormScreen() {
           appendNativeFile(form, 'photo', { uri: photo.uri, name: photo.fileName || 'student.jpg', type: photo.mimeType || 'image/jpeg' });
           await api.put(`/students/${encodeURIComponent(student._id)}/photo`, form);
         }
-      } else if (user?.role === 'admin' && photo) {
-        const form = new FormData();
-        Object.entries(payload).forEach(([key, value]) => { if (value) form.append(key, String(value)); });
-        appendNativeFile(form, 'photo', { uri: photo.uri, name: photo.fileName || 'student.jpg', type: photo.mimeType || 'image/jpeg' });
-        await api.post('/students', form);
       } else {
         await api.post('/students/register', {
           ...payload,
           studentId: studentId.trim().toUpperCase(),
-          department: user?.role === 'admin' ? department : user?.department,
-          year: user?.role === 'admin' ? year : user?.year,
-          program: user?.role === 'admin' ? program : user?.program === 'PG' ? 'PG' : 'UG',
-          classId: user?.role === 'admin' ? classId : user?.classId,
+          department: user.department,
+          year: user.year,
+          program: user.program === 'PG' ? 'PG' : 'UG',
+          classId: user.classId,
         });
       }
       navigation.goBack();
@@ -703,32 +636,24 @@ export function StudentFormScreen() {
     }
   }
 
+  if (user?.role === 'admin') {
+    return (
+      <Page title="Student Data">
+        <Card>
+          <Notice>Admin accounts can view student records and download PDFs, but cannot add or change student data.</Notice>
+          <Button title="Back" onPress={() => navigation.goBack()} />
+        </Card>
+      </Page>
+    );
+  }
+
   return (
     <Page title={student ? 'Edit Student' : 'Register Student'}>
       <Card>
         <Text style={uiStyles.muted}>{student?.classId || user?.classId || `${user?.department} · ${user?.program} ${yearLabel(user?.year || '1')}`}</Text>
         {existingPhoto && !photo && <Image source={existingPhoto} style={{ width: 90, height: 90, alignSelf: 'center', margin: 8 }} />}
-        {user?.role === 'admin' && (
-          <>
-            <ChoiceRow label="Department" options={departments} value={department} onChange={(value) => {
-              setDepartment(value);
-              setClassId(getClassId(value, program, year));
-            }} />
-            <ChoiceRow label="Programme" options={['UG', 'PG']} value={program} onChange={(value) => {
-              const next = value as 'UG' | 'PG';
-              setProgram(next);
-              setYear('1');
-              setClassId(getClassId(department, next, '1'));
-            }} />
-            <ChoiceRow label="Year" options={program === 'PG' ? ['1', '2'] : ['1', '2', '3']} value={year} onChange={(value) => {
-              setYear(value);
-              setClassId(getClassId(department, program, value));
-            }} />
-            <ChoiceRow label="Class" options={getClassOptions(department, program)} value={classId} onChange={setClassId} />
-          </>
-        )}
         <Field label="Student name *" value={studentName} onChangeText={setStudentName} />
-        <Field label="Register number *" value={studentId} onChangeText={setStudentId} autoCapitalize="characters" editable={user?.role === 'admin' || !student} />
+        <Field label="Register number *" value={studentId} onChangeText={setStudentId} autoCapitalize="characters" editable={!student} />
         <Field label="Student phone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
         <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
         <Field label="Date of birth (YYYY-MM-DD)" value={dateOfBirth} onChangeText={setDateOfBirth} />
@@ -741,7 +666,7 @@ export function StudentFormScreen() {
         <Field label="ABC ID" value={abcId} onChangeText={setAbcId} />
         <ChoiceRow label="Residence" options={['', 'Day Scholar', 'Hosteller']} value={dayScholarHosteller} onChange={setDayScholarHosteller} />
         {photo && <Image source={{ uri: photo.uri }} style={{ width: 90, height: 90, alignSelf: 'center', margin: 8 }} />}
-        {(user?.role === 'admin' || Boolean(student)) && <Button title={photo ? 'Choose a different photo' : 'Choose student photo'} tone="clear" onPress={() => void choosePhoto()} />}
+        {Boolean(student) && <Button title={photo ? 'Choose a different photo' : 'Choose student photo'} tone="clear" onPress={() => void choosePhoto()} />}
         {student && user?.role === 'staff' && existingPhoto && <Button title="Remove current photo" tone="red" onPress={() => void removePhoto()} disabled={busy} />}
         <Notice tone="error">{error}</Notice>
         <Button title={busy ? 'Saving…' : student ? 'Save Changes' : 'Register Student'} onPress={() => void save()} disabled={busy} />
@@ -1010,6 +935,10 @@ export function ExcelUploadScreen() {
   }
 
   async function upload() {
+    if (user?.role !== 'staff') {
+      setError('Only staff can upload or modify student records.');
+      return;
+    }
     if (!file) {
       setError('Choose an .xlsx or .xls file first.');
       return;
@@ -1031,6 +960,17 @@ export function ExcelUploadScreen() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (user?.role === 'admin') {
+    return (
+      <Page title="Student Data">
+        <Card>
+          <Notice>Admin accounts can view student records and download PDFs, but cannot upload or change student data.</Notice>
+          <Button title="Back" onPress={() => navigation.goBack()} />
+        </Card>
+      </Page>
+    );
   }
 
   return (
@@ -1295,13 +1235,12 @@ export function ReportsScreen() {
           const summaries = (response.data.periodSummary || []) as PeriodReportSummary[];
           const summaryByPeriod = new Map<number, PeriodReportSummary>();
           summaries.forEach((summary) => summaryByPeriod.set(summary.period, summary));
-          setHeaders(['Period', 'Time', 'Status', 'Present', 'Absent', 'Absent Students']);
-          setRows(Object.entries(periodAttendanceSchedule).map(([period, window]) => {
+          setHeaders(['Period', 'Status', 'Present', 'Absent', 'Absent Students']);
+          setRows([1, 2, 3, 4, 5].map((period) => {
             const summary = summaryByPeriod.get(Number(period));
             const absentStudents = summary?.absentStudents?.map((student) => `${student.studentId} · ${student.studentName}`).join('\n');
             return {
-              Period: period,
-              Time: window.label,
+              Period: String(period),
               Status: summary?.records ? 'Recorded' : 'Not recorded',
               Present: summary?.present || 0,
               Absent: summary?.absent || 0,
@@ -1463,6 +1402,7 @@ export function ReportsScreen() {
 }
 
 export function DeleteDataScreen() {
+  const { user } = useSession();
   const [department, setDepartment] = useState('Computer Science');
   const [program, setProgram] = useState('UG');
   const [year, setYear] = useState('1');
@@ -1480,6 +1420,10 @@ export function DeleteDataScreen() {
   }
 
   function deleteClass() {
+    if (user?.role === 'admin') {
+      setError('Admins can view student data and download PDFs, but cannot delete student records.');
+      return;
+    }
     if (!summary) {
       setError('Preview the class data before deleting.');
       return;
@@ -1500,6 +1444,16 @@ export function DeleteDataScreen() {
         }
       },
     ]);
+  }
+
+  if (user?.role === 'admin') {
+    return (
+      <Page title="Student Data">
+        <Card>
+          <Notice>Admins can view student data and download PDFs, but cannot delete student records.</Notice>
+        </Card>
+      </Page>
+    );
   }
 
   return (

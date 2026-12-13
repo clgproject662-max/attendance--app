@@ -21,178 +21,320 @@ function getYearSuffix(year) {
     }
 }
 
-/**
- * @desc    Generate daily attendance report across departments, programs and years
- * @route   GET /api/reports/daily
- * @access  Private (Admin or Staff)
- */
-const getDailyReport = async (req, res) => {
-    try {
-        const { date, program } = req.query;
+function isValidReportDate(date) {
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const parsedDate = new Date(`${date}T00:00:00.000Z`);
+    return !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date;
+}
 
-        // Validate date parameter
-        if (!date) {
-            return res.status(400).json({
-                success: false,
-                message: 'Date is required (YYYY-MM-DD format)'
-            });
-        }
+function getDailyReportScope(req) {
+    if (req.user.role === 'staff') {
+        const scope = {
+            department: String(req.user.department || '').trim(),
+            program: String(req.user.program || '').trim().toUpperCase(),
+            year: String(req.user.year || '').trim(),
+            classId: String(req.user.classId || '').trim().toUpperCase()
+        };
+        return scope.department && scope.year && scope.year !== 'All' &&
+            ['UG', 'PG'].includes(scope.program) && scope.classId ? scope : null;
+    }
 
-        // Validate date format
-        const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-        if (!dateRegex.test(date)) {
-            return res.status(400).json({
-                success: false,
-                message: 'Date must be in YYYY-MM-DD format'
-            });
-        }
+    const requestedProgram = String(req.query.program || 'ALL').trim().toUpperCase();
+    const requestedDepartment = String(req.query.department || 'ALL').trim();
+    const requestedClass = String(req.query.classId || 'ALL').trim().toUpperCase();
+    if (!['UG', 'PG', 'ALL'].includes(requestedProgram)) {
+        return { error: 'Program must be UG, PG, or ALL.' };
+    }
+    if (!requestedDepartment || !requestedClass) {
+        return { error: 'Department and class filters cannot be empty.' };
+    }
 
-        let classConfigs;
-        if (req.user.role === 'staff') {
-            const department = String(req.user.department || '').trim();
-            const year = String(req.user.year || '').trim();
-            const staffProgram = String(req.user.program || '').trim().toUpperCase();
-            const classId = String(req.user.classId || '').trim().toUpperCase();
-            if (!department || !year || year === 'All' || !['UG', 'PG'].includes(staffProgram) || !classId) {
-                return res.status(403).json({
-                    success: false,
-                    message: 'A valid assigned class is required to view this report.'
-                });
-            }
-            classConfigs = [{ department, program: staffProgram, year, classId }];
-        } else {
-            const requestedProgram = program ? String(program).trim().toUpperCase() : 'ALL';
-            if (!['UG', 'PG', 'ALL'].includes(requestedProgram)) {
-                return res.status(400).json({ success: false, message: 'Program must be UG, PG, or ALL.' });
-            }
-            classConfigs = [];
-            if (requestedProgram === 'UG' || requestedProgram === 'ALL') {
-                classConfigs.push(
-                    { department: 'Computer Science', program: 'UG', year: '1', classId: 'CS1' },
-                    { department: 'Computer Science', program: 'UG', year: '2', classId: 'CS2' },
-                    { department: 'Computer Science', program: 'UG', year: '3', classId: 'CS3' }
-                );
-            }
-            if (requestedProgram === 'PG' || requestedProgram === 'ALL') {
-                classConfigs.push(
-                    { department: 'Computer Science', program: 'PG', year: '1', classId: 'PGCS1' },
-                    { department: 'Computer Science', program: 'PG', year: '2', classId: 'PGCS2' }
-                );
-            }
-        }
+    return {
+        program: requestedProgram,
+        department: requestedDepartment,
+        classId: requestedClass,
+        period: req.query.period === undefined || req.query.period === '' || req.query.period === 'ALL'
+            ? null
+            : Number(req.query.period)
+    };
+}
 
-        const dailyReport = await Promise.all(classConfigs.map(async (scope, index) => {
-            const studentFilter = {
-                department: scope.department,
-                program: scope.program,
-                year: scope.year,
-                classId: scope.classId,
-                status: 'active'
-            };
-            const attendanceFilter = {
-                department: scope.department,
-                program: scope.program,
-                year: scope.year,
-                classId: scope.classId,
-                date: date.trim()
-            };
-            const [students, dailyRecords, periodRecords] = await Promise.all([
-                Student.find(studentFilter).select('studentId studentName').lean(),
-                getDailyAttendanceRecords(attendanceFilter),
-                getPeriodAttendanceRecords(attendanceFilter)
-            ]);
-            const studentNames = new Map(students.map(student => [
-                String(student.studentId || '').trim().toUpperCase(),
-                student.studentName || ''
-            ]));
-            const marks = [...dailyRecords, ...periodRecords];
-            const presentCount = marks.filter(record => record.status === 'present').length;
-            const absentRecords = marks.filter(record => record.status === 'absent');
-            const absentStudents = absentRecords.map(record => ({
-                studentId: String(record.studentId || '').trim().toUpperCase(),
-                studentName: studentNames.get(String(record.studentId || '').trim().toUpperCase()) || record.studentName || '',
-                classId: scope.classId,
-                status: 'Absent',
-                period: record.period || null
-            }));
-            const periodBreakdown = Array.from({ length: 5 }, (_, periodIndex) => {
-                const period = periodIndex + 1;
-                let periodMarks = periodRecords.filter(record => record.period === period);
-                if (period === 1 && periodMarks.length === 0) {
-                    periodMarks = dailyRecords;
-                }
+async function buildDailyReport(date, scope, selectedPeriod = null) {
+    const studentFilter = { status: 'active' };
+    if (scope.department && scope.department !== 'ALL') studentFilter.department = scope.department;
+    if (scope.program && scope.program !== 'ALL') studentFilter.program = scope.program;
+    if (scope.classId && scope.classId !== 'ALL') studentFilter.classId = scope.classId;
+
+    const students = await Student.find(studentFilter)
+        .select('studentId studentName department program year classId status')
+        .lean();
+    const classes = new Map();
+    students.forEach((student) => {
+        const program = String(student.program || 'UG').toUpperCase();
+        const year = String(student.year || '');
+        const classId = String(student.classId || `${program === 'PG' ? 'PGCS' : 'CS'}${year}`).toUpperCase();
+        const classScope = {
+            department: String(student.department || '').trim(),
+            program,
+            year,
+            classId
+        };
+        classes.set(`${classScope.department}|${program}|${year}|${classId}`, classScope);
+    });
+
+    const classConfigs = [...classes.values()].sort((left, right) =>
+        left.department.localeCompare(right.department) ||
+        left.program.localeCompare(right.program) ||
+        Number(left.year) - Number(right.year) ||
+        left.classId.localeCompare(right.classId)
+    );
+
+    return Promise.all(classConfigs.map(async (classScope, index) => {
+        const roster = students.filter((student) =>
+            student.department === classScope.department &&
+            String(student.program || 'UG').toUpperCase() === classScope.program &&
+            String(student.year) === classScope.year &&
+            String(student.classId || `${classScope.program === 'PG' ? 'PGCS' : 'CS'}${classScope.year}`).toUpperCase() === classScope.classId
+        );
+        const attendanceFilter = { ...classScope, date };
+        const [dailyRecords, periodRecords] = await Promise.all([
+            selectedPeriod === null || selectedPeriod === 1
+                ? getDailyAttendanceRecords(attendanceFilter)
+                : Promise.resolve([]),
+            getPeriodAttendanceRecords({
+                ...attendanceFilter,
+                ...(selectedPeriod === null ? {} : { period: selectedPeriod })
+            })
+        ]);
+        const studentNames = new Map(roster.map((student) => [
+            String(student.studentId || '').trim().toUpperCase(),
+            student.studentName || ''
+        ]));
+        const firstPeriodRecords = periodRecords.filter((record) => record.period === 1);
+        const dailyFallback = firstPeriodRecords.length === 0 ? dailyRecords : [];
+        const marks = selectedPeriod === null
+            ? [...periodRecords, ...dailyRecords]
+            : selectedPeriod === 1
+                ? (firstPeriodRecords.length ? periodRecords : dailyRecords)
+                : periodRecords;
+        const presentCount = marks.filter((record) => record.status === 'present').length;
+        const absentRecords = marks.filter((record) => record.status === 'absent');
+        const absentStudents = absentRecords.map((record) => ({
+            studentId: String(record.studentId || '').trim().toUpperCase(),
+            studentName: studentNames.get(String(record.studentId || '').trim().toUpperCase()) || record.studentName || '',
+            classId: classScope.classId,
+            status: 'Absent',
+            period: record.period || 1
+        }));
+        const periodBreakdown = Array.from({ length: 5 }, (_, periodIndex) => {
+            const period = periodIndex + 1;
+            if (selectedPeriod !== null && period !== selectedPeriod) {
                 return {
                     period,
-                    status: periodMarks.length ? 'submitted' : 'pending',
-                    present: periodMarks.filter(record => record.status === 'present').length,
-                    absent: periodMarks.filter(record => record.status === 'absent').length,
-                    total: periodMarks.length,
-                    absentStudents: periodMarks.filter(record => record.status === 'absent').map(record => ({
-                        studentId: String(record.studentId || '').trim().toUpperCase(),
-                        studentName: studentNames.get(String(record.studentId || '').trim().toUpperCase()) || record.studentName || ''
-                    }))
+                    status: 'pending',
+                    present: 0,
+                    absent: 0,
+                    total: 0,
+                    absentStudents: []
                 };
-            });
-            const percentage = marks.length
-                ? `${Math.round((presentCount / marks.length) * 100)}%`
-                : 'No attendance recorded';
-
+            }
+            let periodMarks = periodRecords.filter((record) => record.period === period);
+            if (period === 1 && periodMarks.length === 0) periodMarks = dailyRecords;
+            const absentForPeriod = periodMarks.filter((record) => record.status === 'absent');
             return {
-                serialNo: index + 1,
-                department: scope.department,
-                program: scope.program,
-                year: scope.year,
-                classId: scope.classId,
-                classYear: `${scope.program} ${scope.year}${getYearSuffix(scope.year)} Year (${scope.classId})`,
-                present: marks.length ? presentCount : 'No attendance recorded',
-                absent: marks.length ? absentRecords.length : 'No attendance recorded',
-                percentage,
-                totalStudents: students.length,
-                attendanceMode: dailyRecords.length && periodRecords.length
-                    ? 'mixed'
-                    : dailyRecords.length ? 'daily' : periodRecords.length ? 'period' : 'none',
-                periodBreakdown,
-                submittedPeriodsCount: periodBreakdown.filter(period => period.status === 'submitted').length,
-                absentStudents
+                period,
+                status: periodMarks.length ? 'submitted' : 'pending',
+                present: periodMarks.filter((record) => record.status === 'present').length,
+                absent: absentForPeriod.length,
+                total: periodMarks.length,
+                absentStudents: absentForPeriod.map((record) => ({
+                    studentId: String(record.studentId || '').trim().toUpperCase(),
+                    studentName: studentNames.get(String(record.studentId || '').trim().toUpperCase()) || record.studentName || ''
+                }))
             };
-        }));
+        });
+        const percentage = marks.length
+            ? `${Math.round((presentCount / marks.length) * 100)}%`
+            : 'No attendance recorded';
 
+        return {
+            serialNo: index + 1,
+            isSummary: true,
+            department: classScope.department,
+            program: classScope.program,
+            year: classScope.year,
+            classId: classScope.classId,
+            classYear: `${classScope.program} ${classScope.year}${getYearSuffix(classScope.year)} Year (${classScope.classId})`,
+            present: marks.length ? presentCount : 'No attendance recorded',
+            absent: marks.length ? absentRecords.length : 'No attendance recorded',
+            percentage,
+            totalStudents: roster.length,
+            attendanceMode: dailyRecords.length && periodRecords.length
+                ? 'mixed'
+                : dailyRecords.length ? 'daily' : periodRecords.length ? 'period' : 'none',
+            periodBreakdown,
+            submittedPeriodsCount: periodBreakdown.filter((period) => period.status === 'submitted').length,
+            absentStudents
+        };
+    }));
+}
+
+function getReportDate(req, res) {
+    const date = req.query.date;
+    if (!isValidReportDate(date)) {
+        res.status(400).json({
+            success: false,
+            message: 'Date must be a valid YYYY-MM-DD date.'
+        });
+        return null;
+    }
+    return date;
+}
+
+async function getDailyReport(req, res) {
+    try {
+        const date = getReportDate(req, res);
+        if (!date) return;
+        const scope = getDailyReportScope(req);
+        if (!scope) {
+            return res.status(403).json({
+                success: false,
+                message: 'A valid assigned class is required to view this report.'
+            });
+        }
+        if (scope.error) return res.status(400).json({ success: false, message: scope.error });
+        if (scope.period !== undefined && scope.period !== null &&
+            (!Number.isInteger(scope.period) || scope.period < 1 || scope.period > 5)) {
+            return res.status(400).json({ success: false, message: 'Period must be ALL or an integer from 1 to 5.' });
+        }
+
+        const reportData = await buildDailyReport(date, scope, scope.period);
         if (req.user.role === 'staff') {
-            const report = dailyReport[0];
-            const absentStudents = report.absentStudents
+            const report = reportData[0];
+            const absentStudents = (report ? report.absentStudents : [])
                 .sort((left, right) => left.studentId.localeCompare(right.studentId, undefined, { numeric: true }))
                 .map((student, index) => ({ serialNo: index + 1, ...student }));
             return res.status(200).json({
                 success: true,
-                date: date.trim(),
-                department: report.department,
-                program: report.program,
-                year: report.year,
-                classId: report.classId,
-                totalStudents: report.totalStudents,
-                presentCount: typeof report.present === 'number' ? report.present : 0,
+                date,
+                department: report ? report.department : req.user.department,
+                program: report ? report.program : req.user.program,
+                year: report ? report.year : req.user.year,
+                classId: report ? report.classId : req.user.classId,
+                totalStudents: report ? report.totalStudents : 0,
+                presentCount: report && typeof report.present === 'number' ? report.present : 0,
                 absentCount: absentStudents.length,
                 absentStudents,
-                periodBreakdown: report.periodBreakdown
+                periodBreakdown: report ? report.periodBreakdown : []
             });
         }
-
-        return res.status(200).json({
-            success: true,
-            date: date.trim(),
-            reportData: dailyReport,
-            totalClasses: dailyReport.length
-        });
-
+        return res.status(200).json({ success: true, date, reportData, totalClasses: reportData.length });
     } catch (error) {
         console.error('getDailyReport error:', error);
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: 'Failed to generate daily report',
             error: error.message
         });
     }
-};
+}
+
+async function getStaffDailyReport(req, res) {
+    try {
+        const date = getReportDate(req, res);
+        if (!date) return;
+        const scopes = getDailyReportScope(req);
+        if (!scopes) {
+            return res.status(403).json({
+                success: false,
+                message: 'A valid assigned class is required to view this report.'
+            });
+        }
+        const report = (await buildDailyReport(date, scopes))[0];
+        const periods = (report ? report.periodBreakdown : Array.from({ length: 5 }, (_, index) => ({
+            period: index + 1,
+            status: 'pending',
+            present: 0,
+            absent: 0,
+            total: 0,
+            absentStudents: []
+        }))).map((period) => ({
+            period: period.period,
+            submitted: period.status === 'submitted',
+            totalStudents: period.total,
+            present: period.present,
+            absent: period.absent,
+            attendancePercentage: period.total ? Math.round((period.present / period.total) * 100) : 0,
+            absentStudents: period.absentStudents
+        }));
+        return res.status(200).json({
+            success: true,
+            date,
+            department: report ? report.department : scopes.department,
+            program: report ? report.program : scopes.program,
+            year: report ? report.year : scopes.year,
+            classId: report ? report.classId : scopes.classId,
+            totalStudents: report ? report.totalStudents : 0,
+            periods
+        });
+    } catch (error) {
+        console.error('getStaffDailyReport error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to generate staff daily report',
+            error: error.message
+        });
+    }
+}
+
+async function getDepartments(req, res) {
+    try {
+        const departments = await Student.distinct('department');
+        return res.status(200).json({
+            success: true,
+            departments: departments.filter(Boolean).sort((left, right) => left.localeCompare(right))
+        });
+    } catch (error) {
+        console.error('getDepartments error:', error);
+        return res.status(500).json({ success: false, message: 'Failed to load departments.' });
+    }
+}
+
+async function getClasses(req, res) {
+    try {
+        const department = String(req.query.department || '').trim();
+        const program = String(req.query.program || 'ALL').trim().toUpperCase();
+        if (!department || department === 'ALL') {
+            return res.status(400).json({ success: false, message: 'A department is required.' });
+        }
+        if (!['UG', 'PG', 'ALL'].includes(program)) {
+            return res.status(400).json({ success: false, message: 'Program must be UG, PG, or ALL.' });
+        }
+        const filter = { department };
+        if (program !== 'ALL') filter.program = program;
+        const students = await Student.find(filter)
+            .select('classId program year')
+            .lean();
+        const classes = new Map();
+        students.forEach((student) => {
+            const classProgram = String(student.program || 'UG').toUpperCase();
+            const year = String(student.year || '');
+            const classId = String(student.classId || `${classProgram === 'PG' ? 'PGCS' : 'CS'}${year}`).toUpperCase();
+            classes.set(`${classProgram}|${year}|${classId}`, { classId, program: classProgram, year });
+        });
+        return res.status(200).json({
+            success: true,
+            classes: [...classes.values()].sort((left, right) =>
+                left.program.localeCompare(right.program) ||
+                Number(left.year) - Number(right.year) ||
+                left.classId.localeCompare(right.classId)
+            )
+        });
+    } catch (error) {
+        console.error('getClasses error:', error);
+        return res.status(500).json({ success: false, message: 'Failed to load classes.' });
+    }
+}
 
 /**
  * @desc    Generate attendance summary report for class within date range
@@ -403,16 +545,12 @@ const getClassSummary = async (req, res) => {
             filter.program = program;
         }
 
-        const [studentCount, attendanceCount, periodAttendanceCounts] = await Promise.all([
+        const [studentCount, attendanceRecords] = await Promise.all([
             Student.countDocuments(filter),
-            Attendance.countDocuments(filter),
-            PeriodAttendance.aggregate([
-                { $match: filter },
-                { $unwind: '$records' },
-                { $count: 'attendanceCount' }
-            ])
+            getUnifiedAttendanceRecords(filter)
         ]);
-        const periodAttendanceCount = periodAttendanceCounts[0]?.attendanceCount || 0;
+        const dailyAttendanceCount = attendanceRecords.filter((record) => record.period === null).length;
+        const periodAttendanceCount = attendanceRecords.filter((record) => record.period !== null).length;
 
         res.status(200).json({
             success: true,
@@ -420,8 +558,8 @@ const getClassSummary = async (req, res) => {
             year: filter.year || 'All',
             program: program || 'All',
             studentCount,
-            attendanceCount: attendanceCount + periodAttendanceCount,
-            dailyAttendanceCount: attendanceCount,
+            attendanceCount: attendanceRecords.length,
+            dailyAttendanceCount,
             periodAttendanceCount
         });
     } catch (error) {
@@ -464,17 +602,16 @@ const deleteClassData = async (req, res) => {
         }
 
         // Collect stored photos so they can be removed from GridFS too
-        const studentsToDelete = await Student.find(filter).select('photoId').lean();
+        const [studentsToDelete, attendanceRecords] = await Promise.all([
+            Student.find(filter).select('photoId').lean(),
+            getUnifiedAttendanceRecords(filter)
+        ]);
         const photoIds = studentsToDelete.map(s => s.photoId).filter(Boolean);
 
-        const periodAttendanceCounts = await PeriodAttendance.aggregate([
-            { $match: filter },
-            { $unwind: '$records' },
-            { $count: 'attendanceCount' }
-        ]);
-        const periodAttendanceCount = periodAttendanceCounts[0]?.attendanceCount || 0;
+        const dailyAttendanceCount = attendanceRecords.filter((record) => record.period === null).length;
+        const periodAttendanceCount = attendanceRecords.filter((record) => record.period !== null).length;
         const studentDeleteResult = await Student.deleteMany(filter);
-        const attendanceDeleteResult = await Attendance.deleteMany(filter);
+        await Attendance.deleteMany(filter);
         const periodAttendanceDeleteResult = await PeriodAttendance.deleteMany(filter);
 
         for (const photoId of photoIds) {
@@ -485,18 +622,18 @@ const deleteClassData = async (req, res) => {
             }
         }
 
-        const totalAttendanceCount = attendanceDeleteResult.deletedCount + periodAttendanceCount;
+        const totalAttendanceCount = attendanceRecords.length;
         const scopeText = `${department} ${program ? program + ' ' : ''}${deleteYear ? 'Year ' + deleteYear : '(all years)'}`;
 
         res.status(200).json({
             success: true,
-            message: `Deleted ${studentDeleteResult.deletedCount} students, ${attendanceDeleteResult.deletedCount} daily attendance records, and ${periodAttendanceCount} period attendance records for ${scopeText}`,
+            message: `Deleted ${studentDeleteResult.deletedCount} students, ${dailyAttendanceCount} daily attendance records, and ${periodAttendanceCount} period attendance records for ${scopeText}`,
             department,
             year: deleteYear || 'All',
             program: program || 'All',
             deletedStudents: studentDeleteResult.deletedCount,
             deletedAttendance: totalAttendanceCount,
-            deletedDailyAttendance: attendanceDeleteResult.deletedCount,
+            deletedDailyAttendance: dailyAttendanceCount,
             deletedPeriodRecords: periodAttendanceCount,
             deletedPeriodSessions: periodAttendanceDeleteResult.deletedCount
         });
@@ -515,5 +652,8 @@ module.exports = {
     getClassStudents,
     deleteClassData,
     getClassSummary,
-    getDailyReport
+    getDailyReport,
+    getStaffDailyReport,
+    getDepartments,
+    getClasses
 };

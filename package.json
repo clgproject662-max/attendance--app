@@ -6,12 +6,14 @@
   "scripts": {
     "start": "npm run dev",
     "expo": "npm run dev",
-    "dev": "concurrently --kill-others-on-fail -n backend,expo -c \"cyan,magenta\" \"npm run dev:backend\" \"npm run dev:expo\"",
+    "dev": "concurrently --kill-others-on-fail -n backend,expo,website -c \"cyan,magenta,yellow\" \"npm run dev:backend\" \"npm run dev:expo\" \"npm run dev:website\"",
     "dev:backend": "node scripts/start-backend.js",
     "dev:expo": "node scripts/start-expo.js",
+    "dev:website": "node scripts/start-website.js",
+    "dev:all": "npm run dev",
     "build:android-apk": "npm run build:android-apk --prefix mobile",
     "publish:apk": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-apk.ps1",
-    "dev:web": "concurrently --kill-others-on-fail -n backend,expo -c \"cyan,magenta\" \"npm run dev:backend\" \"node scripts/start-expo.js --web\"",
+    "dev:web": "concurrently --kill-others-on-fail -n backend,expo,website -c \"cyan,magenta,yellow\" \"npm run dev:backend\" \"node scripts/start-expo.js --web\" \"npm run dev:website\"",
     "dev:mobile": "npm run dev"
   },
   "dependencies": {

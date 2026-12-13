@@ -64,6 +64,23 @@ const attendanceSchema = new mongoose.Schema(
         recordedBy: {
             type: mongoose.Schema.Types.ObjectId,
             ref: 'User'
+        },
+        locked: {
+            type: Boolean,
+            default: false
+        },
+        lockedAt: {
+            type: Date,
+            default: null
+        },
+        unlockedAt: {
+            type: Date,
+            default: null
+        },
+        unlockedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+            default: null
         }
     },
     {
